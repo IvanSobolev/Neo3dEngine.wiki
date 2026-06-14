@@ -40,48 +40,116 @@ The engine uses a pure Software Raytracer. All color and depth calculations are 
 
 ---
 
-## Buffer Optimization & Console Drawing
+## Console Output: Performance Bottlenecks & Solutions
 
-Console output interfaces (`Console.Write`) are historically slow. Neo 3D bypasses this limitation with double-buffering and a color-run optimization implemented in `ConsoleScreenAsync.Present()`.
+Writing graphics to a terminal emulator faces severe performance limitations. In .NET, standard methods like `Console.Write` and `Console.SetCursorPosition` wrap native OS terminal API calls. These calls are slow due to:
+* **User-to-Kernel Context Switches**: Every standard write operation triggers a system call.
+* **Stream Synchronization & Locking**: Standard output streams perform thread-safe locking on every character written.
+* **Frequent Console Buffer Flushes**: Changing console state (such as colors or positions) forces immediate flushing of output stream buffers.
 
-### Character Mapping
-After the rendering step, the raw values in `BrightnessBuffer` are mapped to a 17-character ASCII gradient:
+Neo 3D evolves from a naive "dirty-pixel" synchronous approach to an optimized, parallelized, double-buffered system.
+
+---
+
+### Phase 1: Naive "Dirty-Pixel" Renderer (`ConsoleScreen`)
+
+The older `ConsoleScreen` class attempts to minimize terminal updates by tracking current state inside a character array (`_screenChar`).
+
+```csharp
+public void Paint(char sim)
+{
+    if (_screenChar[_pixelPos.Y * _resolution.X + _pixelPos.X] != sim && 
+        _pixelPos.X < Console.WindowWidth && 
+        _pixelPos.Y < Console.WindowHeight)
+    {
+        Console.SetCursorPosition(_pixelPos.X, _pixelPos.Y);
+        Console.Write(sim);
+        _screenChar[_pixelPos.Y * _resolution.X + _pixelPos.X] = sim;
+    }
+}
+```
+
+#### How it works:
+1. It allocates a flat character array `_screenChar` of size `Width * Height`.
+2. Before rendering a pixel, it compares the target character with the character currently printed at that coordinate.
+3. If they are identical, the write is skipped.
+4. If they differ, it calls `Console.SetCursorPosition` and writes the new character.
+
+#### Limitations:
+While this optimization successfully avoids writing static regions of the screen, it becomes a major bottleneck under dynamic conditions. If the scene changes rapidly (e.g., during camera movement or light source manipulation), thousands of random pixels become "dirty" at once. This triggers thousands of individual `SetCursorPosition` and `Console.Write` system calls per frame, dropping performance to single-digit frames per second.
+
+---
+
+### Phase 2: Double-Buffered & Color-Run Optimized Renderer (`ConsoleScreenAsync`)
+
+The modern `ConsoleScreenAsync` class decouples calculations from terminal updates using a double-buffering architecture and flat array structures.
+
+<img width="1036" alt="Console Printing pipline" src="https://github.com/user-attachments/assets/076ae3e2-9ee9-4273-b55c-4d35abe64155" />
+
+#### Parallel Shading & Character Mapping
+Calculations are separated into independent, thread-safe stages. Ray intersections write into simple integer and enum arrays:
+```csharp
+BrightnessBuffer = new int[width * height];
+ColorBuffer = new ConsoleColor[width * height];
+```
+Because `Parallel.For` iterations write exclusively to distinct, pre-allocated array indices (`j * Width + i`), the operation is thread-safe and executes across all CPU cores without locks. 
+
+After completing pixel calculations, a separate parallel loop maps brightness integers to a 17-character ASCII gradient:
 ```csharp
 const string Gradient = " .:!/r(l1Z4H9W8$@";
+// ...
+Parallel.For(0, BrightnessBuffer.Length, i =>
+{
+    int brightness = BrightnessBuffer[i];
+    brightness = int.Clamp(brightness, 0, Gradient.Length - 1);
+    _charBuffer[i] = Gradient[brightness];
+});
 ```
-Every intensity is clamped and stored in `_charBuffer` as an ASCII character representing the surface brightness.
 
-### UI Superimposition
+#### UI Superimposition
 Before flushing the frame, user interface elements managed by `UIManager` are written directly into `_charBuffer` and `ColorBuffer`. This allows text to be drawn exactly at defined coordinates, overwriting 3D rendering data below it.
 
 <img width="417" height="360" alt="screenshots" src="https://github.com/user-attachments/assets/6e0a747a-8c7a-4e24-bee9-c75ec029838c" />
 
-### Color-Run Rendering Optimization
-Writing characters to the console one by one while changing colors is highly inefficient. `ConsoleScreenAsync` analyzes the buffer to find continuous segments ("runs") of pixels that share the exact same `ConsoleColor`.
+#### The "Color-Run" Drawing Algorithm (`Present`)
+Instead of repositioning the cursor for individual pixels, `ConsoleScreenAsync` repositions the console cursor exactly once per frame using `Console.SetCursorPosition(0, 0)`.
+
+It then scans `ColorBuffer` in a single pass to group adjacent characters that share the same `ConsoleColor` into segments ("runs").
 
 ```csharp
-while (currentIndex < bufferLength)
+protected override void Present()
 {
-    ConsoleColor currentColor = ColorBuffer[currentIndex];
-    int runLength = 0;
+    Console.SetCursorPosition(0, 0);
 
-    // Measure the length of identical color pixels
-    while (currentIndex + runLength < bufferLength &&
-           ColorBuffer[currentIndex + runLength] == currentColor)
+    int bufferLength = _charBuffer.Length;
+    int currentIndex = 0;
+
+    while (currentIndex < bufferLength)
     {
-        runLength++;
-    }
+        ConsoleColor currentColor = ColorBuffer[currentIndex];
+        int runLength = 0;
 
-    // Apply color change only once per segment
-    if (Console.ForegroundColor != currentColor)
-    {
-        Console.ForegroundColor = currentColor;
-    }
+        // Count contiguous pixels of identical color
+        while (currentIndex + runLength < bufferLength &&
+               ColorBuffer[currentIndex + runLength] == currentColor)
+        {
+            runLength++;
+        }
 
-    // Write the entire segment in one operation
-    Console.Out.Write(_charBuffer, currentIndex, runLength);
-    currentIndex += runLength;
+        // Change the terminal color state exactly once per block
+        if (Console.ForegroundColor != currentColor)
+        {
+            Console.ForegroundColor = currentColor;
+        }
+
+        // Write the whole segment to standard output stream
+        Console.Out.Write(_charBuffer, currentIndex, runLength);
+        currentIndex += runLength;
+    }
 }
 ```
 
-This ensures that `Console.ForegroundColor` is modified only when a color boundary is crossed, speeding up the terminal update rates.
+#### Why this is highly efficient:
+1. **Cursor Stability**: It calls `SetCursorPosition` exactly once per frame instead of thousands of times.
+2. **Reduced Color Calls**: Modifying `Console.ForegroundColor` is a costly operation. By grouping characters, the color is updated only when crossing a color boundary.
+3. **Buffered Stdout Writing**: `Console.Out.Write(char[] buffer, int index, int count)` writes directly to the standard output buffer in memory. The runtime transfers whole text segments to the operating system's terminal buffer in bulk, bypassing character-by-character synchronization locks and yielding playable frame rates.
