@@ -2,7 +2,7 @@
 
 # Quick Start & Setup
 
-This guide describes the system requirements, installation process, execution steps, and controls for the Neo 3D engine.
+This guide describes the system requirements, installation process, execution steps, scene configuration, and controls for the Neo 3D engine.
 
 ## Prerequisites
 
@@ -27,6 +27,31 @@ Follow these steps to clone, compile, and launch the sample game:
    ```
 
 <img width="1125" alt="image" src="https://github.com/user-attachments/assets/2521f2ce-0021-47dc-8652-0a87cc5c432f" />
+
+---
+
+### Switching Between Scenes (Offline vs. Online)
+
+By default, the `SampleGame` entry point initiates the multiplayer network scene (`PriviewNetworkScene`), prompting for client-server configuration at startup. 
+
+To run the offline demo scene (`PreviewScene`), which showcases 3D model loading, custom geometry, and dynamic shadow rendering:
+
+1. Open `SampleGame/Program.cs` in your code editor.
+2. Locate the final lines in the `Main` method.
+3. Comment out the network scene initialization and uncomment the offline preview scene line:
+
+```csharp
+// Comment out the network scene initialization:
+// new Frame(new PriviewNetworkScene(new DisplayManagerAsync(), isServer, ip, port), new ConsoleScreenAsync()).MainLoop();
+
+// Uncomment the offline preview scene line:
+new Frame(new PreviewScene(new DisplayManagerAsync()), new ConsoleScreenAsync()).MainLoop();
+```
+
+4. Save the file and re-run the run command:
+   ```bash
+   dotnet run --configuration Release
+   ```
 
 ---
 
@@ -83,5 +108,5 @@ When running the sample scene, use the following keyboard mappings to control th
 | `T` | Open Chat Input (suspends direct game polling, enabling standard text input) |
 | `Enter` | Send chat message and return to game control |
 | `Escape` (when chatting) | Cancel chat input and return to game control |
-<img width="1280" height="720" alt="Эпизод 01_3" src="https://github.com/user-attachments/assets/8973b113-445c-4ac1-a5df-76798750ddda" />
 
+<img width="1280" height="720" alt="Episode 01_3" src="https://github.com/user-attachments/assets/8973b113-445c-4ac1-a5df-76798750ddda" />
