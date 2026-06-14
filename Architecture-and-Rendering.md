@@ -10,7 +10,7 @@ This section describes the core architecture of Neo 3D, detailing the execution 
 
 The engine's lifecycle is managed by the `Frame` class. It hosts the blocking `MainLoop()`, which synchronizes frame timing, input polling, game state updates, and rendering.
 
-<img width="1036" height="582" alt="Game Loop" src="https://github.com/user-attachments/assets/aa865b54-e537-4c97-9f4a-8f6b3dcab93d" />
+<img width="1036" alt="Game Loop" src="https://github.com/user-attachments/assets/aa865b54-e537-4c97-9f4a-8f6b3dcab93d" />
 
 ### Execution Flow per Frame
 1. **Time Measurement**: `GameTime.StartFrame()` captures the starting timestamp of the current loop iteration.
@@ -26,7 +26,7 @@ The engine's lifecycle is managed by the `Frame` class. It hosts the blocking `M
 
 The engine uses a pure Software Raytracer. All color and depth calculations are distributed across CPU cores using `Parallel.For`.
 
-<img width="1036" height="787" alt="Raytracing render pipline" src="https://github.com/user-attachments/assets/43c08783-22a6-4e33-9af3-1793be1e6d90" />
+<img width="1036" alt="Raytracing render pipline" src="https://github.com/user-attachments/assets/43c08783-22a6-4e33-9af3-1793be1e6d90" />
 
 ### Detailed Pipeline Stages:
 1. **UV Mapping**: The system converts 2D pixel coordinates `(i, j)` into normalized coordinates in the range of `[-1, 1]` via `ConsoleScreenAsync.CalculateUV`, correcting for the terminal window's aspect ratio and the custom pixel aspect ratio (`11.0f / 24.0f`).
@@ -37,6 +37,75 @@ The engine uses a pure Software Raytracer. All color and depth calculations are 
    * A shadow ray is cast from the hit point (offset slightly along the surface normal by an `epsilon` of `0.01f`) toward the light source.
    * If an obstacle blocks the shadow ray before it reaches the light, the point is treated as in shadow. Otherwise, Lambertian diffuse lighting and distance-based light attenuation are calculated.
 5. **Writing Buffers**: Computed values are stored in `BrightnessBuffer` and `ColorBuffer`.
+
+---
+
+## Scene Graph & Geometry Queries (Display Managers)
+
+To decouple the raytracer from concrete geometry types (such as `Sphere` or `Object3d`), Neo 3D introduces the `IDisplays` interface. Any class that implements `IDisplays` must define how it intersects with a ray by returning a `RenderData` structure:
+
+```csharp
+public interface IDisplays
+{
+    RenderData GetRenderData(Ray ray);
+}
+```
+
+The coordination and querying of these objects are managed by implementations of `IDisplaysManager` or `IDisplaysManagerAsync`. The engine features two distinct managers, each serving a different architectural purpose based on thread safety.
+
+<img width="1036" alt="ScenGeometryQuery" src="https://github.com/user-attachments/assets/77d0c111-62d5-4f34-ac9d-5b56f91e7320" />
+
+### 1. Stateful Querying: `DisplaysManager`
+The standard `DisplaysManager` implements `IDisplaysManager`. It uses internal state storage to process and sort intersection results:
+
+```csharp
+public class DisplaysManager : IDisplaysManager
+{
+    List<RenderData> _renderDatas = new List<RenderData>{ };
+    
+    public void FindAllRenderData(Ray ray, List<IDisplays> displays)
+    {
+        _renderDatas.Clear();
+        // Traverses and stores all valid hits in a class-level list...
+    }
+    
+    public RenderData GetNearbyRenderData()
+    {
+        // Finds and returns the closest RenderData from the stored list...
+    }
+}
+```
+
+* **Architectural Trade-Off**: Because `_renderDatas` is a private, mutable field of the class, **`DisplaysManager` is not thread-safe**. If multiple threads invoke `FindAllRenderData` simultaneously, they will corrupt the internal list. It is designed strictly for single-threaded execution.
+
+### 2. Stateless Querying: `DisplayManagerAsync`
+To support fast multi-threaded raytracing over multiple CPU cores without race conditions, Neo 3D introduces the stateless `DisplayManagerAsync`:
+
+```csharp
+public class DisplayManagerAsync : IDisplaysManagerAsync
+{
+    public RenderData FindClosestIntersection(Ray ray, List<IDisplays> displays)
+    {
+        RenderData closestData = RenderData.NoRender;
+
+        foreach (var display in displays)
+        {
+            var currentData = display.GetRenderData(ray);
+            if (currentData.Intersection > -1)
+            {
+                if (closestData.Intersection == -1 || currentData.Intersection < closestData.Intersection)
+                {
+                    closestData = currentData;
+                }
+            }
+        }
+        return closestData;
+    }
+}
+```
+
+* **Architectural Advantage**: `DisplayManagerAsync` holds absolutely no instance state. All calculations, comparisons, and `RenderData` tracking occur strictly on the execution thread's local stack. 
+* **Parallel Execution**: Because it is completely stateless, it is **100% thread-safe**. This design allows the parallel loop inside `ConsoleScreenAsync.RenderFrame` to invoke `FindClosestIntersection` from dozens of threads concurrently, avoiding mutex locks, garbage collection pressure, or shared-memory data corruption.
 
 ---
 
@@ -109,7 +178,7 @@ Parallel.For(0, BrightnessBuffer.Length, i =>
 #### UI Superimposition
 Before flushing the frame, user interface elements managed by `UIManager` are written directly into `_charBuffer` and `ColorBuffer`. This allows text to be drawn exactly at defined coordinates, overwriting 3D rendering data below it.
 
-<img width="417" height="360" alt="screenshots" src="https://github.com/user-attachments/assets/6e0a747a-8c7a-4e24-bee9-c75ec029838c" />
+<img width="417" alt="screenshots" src="https://github.com/user-attachments/assets/6e0a747a-8c7a-4e24-bee9-c75ec029838c" />
 
 #### The "Color-Run" Drawing Algorithm (`Present`)
 Instead of repositioning the cursor for individual pixels, `ConsoleScreenAsync` repositions the console cursor exactly once per frame using `Console.SetCursorPosition(0, 0)`.
