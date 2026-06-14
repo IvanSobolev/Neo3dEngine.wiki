@@ -40,6 +40,75 @@
 
 ---
 
+## Граф сцены и опрос геометрии (Менеджеры дисплеев)
+
+Чтобы изолировать ядро трассировщика от конкретных типов геометрии (таких как `Sphere` или `Object3d`), в Neo 3D используется интерфейс `IDisplays`. Любой класс, реализующий этот интерфейс, обязан описать логику своего пересечения с лучом, возвращая структуру `RenderData`:
+
+```csharp
+public interface IDisplays
+{
+    RenderData GetRenderData(Ray ray);
+}
+```
+
+Координация и опрос объектов сцены управляются реализациями интерфейсов `IDisplaysManager` или `IDisplaysManagerAsync`. Движок содержит два разных диспетчера, каждый из которых решает свою архитектурную задачу с точки зрения потокобезопасности.
+
+<img width="1036" alt="ScenGeometryQuery" src="https://github.com/user-attachments/assets/77d0c111-62d5-4f34-ac9d-5b56f91e7320" />
+
+### 1. Опрос с сохранением состояния: `DisplaysManager`
+Классический `DisplaysManager` реализует интерфейс `IDisplaysManager`. Он использует внутреннее хранилище состояния для накопления и последующей сортировки результатов пересечений:
+
+```csharp
+public class DisplaysManager : IDisplaysManager
+{
+    List<RenderData> _renderDatas = new List<RenderData>{ };
+    
+    public void FindAllRenderData(Ray ray, List<IDisplays> displays)
+    {
+        _renderDatas.Clear();
+        // Обходит сцену и сохраняет все попадания во внутренний список класса...
+    }
+    
+    public RenderData GetNearbyRenderData()
+    {
+        // Выбирает и возвращает ближайший RenderData из сохраненного списка...
+    }
+}
+```
+
+* **Архитектурный компромисс**: Из-за наличия приватного изменяемого поля `_renderDatas` **класс `DisplaysManager` не является потокобезопасным**. Если несколько потоков параллельно вызовут `FindAllRenderData`, они повредят данные в общем списке. Этот менеджер рассчитан строго на однопоточное выполнение.
+
+### 2. Опрос без сохранения состояния: `DisplayManagerAsync`
+Для поддержки быстрой многопоточной трассировки лучей на процессоре без возникновения состояния гонки (race conditions) в Neo 3D разработан диспетчер `DisplayManagerAsync`:
+
+```csharp
+public class DisplayManagerAsync : IDisplaysManagerAsync
+{
+    public RenderData FindClosestIntersection(Ray ray, List<IDisplays> displays)
+    {
+        RenderData closestData = RenderData.NoRender;
+
+        foreach (var display in displays)
+        {
+            var currentData = display.GetRenderData(ray);
+            if (currentData.Intersection > -1)
+            {
+                if (closestData.Intersection == -1 || currentData.Intersection < closestData.Intersection)
+                {
+                    closestData = currentData;
+                }
+            }
+        }
+        return closestData;
+    }
+}
+```
+
+* **Архитектурное преимущество**: `DisplayManagerAsync` не хранит никаких внутренних полей. Все вычисления, сравнения и хранение `RenderData` происходят строго на локальном стеке исполняющего потока.
+* **Параллельная работа**: За счет отсутствия состояния (stateless-архитектура) данный класс является **абсолютно потокобезопасным**. Это позволяет параллельному циклу `ConsoleScreenAsync.RenderFrame` одновременно вызывать `FindClosestIntersection` из десятков параллельных потоков CPU, не используя блокировки (mutex/lock), не создавая нагрузки на сборщик мусора (GC) и исключая повреждение памяти.
+
+---
+
 ## Консольный вывод: Узкие места производительности и решения
 
 Вывод графического контента в эмулятор терминала сопряжен с серьезными системными ограничениями. В .NET стандартные методы вроде `Console.Write` и `Console.SetCursorPosition` являются обертками над системными функциями ОС. Их медленная работа обусловлена следующими факторами:
