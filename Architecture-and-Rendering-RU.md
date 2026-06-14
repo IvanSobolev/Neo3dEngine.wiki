@@ -10,7 +10,7 @@
 
 Жизненный цикл программы контролируется классом `Frame`. Он выполняет блокирующий метод `MainLoop()`, который синхронизирует время кадра, опрос ввода, обновление логики и рендеринг.
 
-<img width="1036" height="582" alt="Game Loop" src="https://github.com/user-attachments/assets/aa865b54-e537-4c97-9f4a-8f6b3dcab93d" />
+<img width="1036" alt="Game Loop" src="https://github.com/user-attachments/assets/aa865b54-e537-4c97-9f4a-8f6b3dcab93d" />
 
 ### Порядок обработки кадра
 1. **Измерение времени**: Метод `GameTime.StartFrame()` фиксирует временную метку начала итерации цикла.
@@ -26,7 +26,7 @@
 
 Движок использует классическую программную трассировку лучей (Software Raytracing). Все расчеты пикселей распределяются по ядрам процессора через `Parallel.For`.
 
-<img width="1036" height="787" alt="Raytracing render pipline" src="https://github.com/user-attachments/assets/43c08783-22a6-4e33-9af3-1793be1e6d90" />
+<img width="1036" alt="Raytracing render pipline" src="https://github.com/user-attachments/assets/43c08783-22a6-4e33-9af3-1793be1e6d90" />
 
 ### Детальное описание этапов:
 1. **Проекция UV**: Экранные координаты пикселя `(i, j)` преобразуются в нормализованные координаты диапазона `[-1, 1]` в методе `ConsoleScreenAsync.CalculateUV` с учетом соотношения сторон терминала и соотношения размеров пикселя (`11.0f / 24.0f`).
@@ -54,7 +54,7 @@ const string Gradient = " .:!/r(l1Z4H9W8$@";
 ### Наложение интерфейса (UI)
 Перед непосредственным выводом изображения в консоль элементы пользовательского интерфейса из `UIManager` переписывают данные поверх `_charBuffer` и `ColorBuffer` по указанным координатам. Это позволяет выводить текст прямо поверх 3D-графики.
 
-<img width="417" height="360" alt="screenshots" src="https://github.com/user-attachments/assets/6e0a747a-8c7a-4e24-bee9-c75ec029838c" />
+<img width="417" alt="screenshots" src="https://github.com/user-attachments/assets/6e0a747a-8c7a-4e24-bee9-c75ec029838c" />
 
 ### Оптимизация пакетной отрисовки по цветам
 Вывод каждого символа по отдельности с постоянным переключением цвета Foreground перегружает системные API. `ConsoleScreenAsync` сканирует буфер цвета для поиска последовательных участков пикселей одного цвета.
